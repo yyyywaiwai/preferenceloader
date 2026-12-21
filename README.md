@@ -1,3 +1,43 @@
+# PreferenceLoader for iOS 27
+
+This fork of [dhinakg/preferenceloader](https://github.com/dhinakg/preferenceloader)
+adds each tweak directly below the last system row in Settings. On iPad, tapping
+a row opens its preferences in the detail column. Switching tweaks replaces
+the previous pane, including its subpages. Back returns to the system pane.
+
+## Build and install
+
+Use Theos with the iPhoneOS 16.5 SDK (including the private Preferences
+framework stubs), GNU Make and `dpkg-deb`:
+
+```sh
+THEOS="$HOME/theos" gmake package FINALPACKAGE=1
+```
+
+Install the resulting `packages/preferenceloader_*_iphoneos-arm64.deb` with
+your rootless package manager. It upgrades the existing `preferenceloader`
+package and includes `libprefs` (arm64 and arm64e). Quit and reopen Settings
+after installing or changing tweaks. Entries are read from
+`/var/jb/Library/PreferenceLoader/Preferences`; no per-tweak registration
+or separate Tweaks menu is needed.
+
+## Verification
+
+Tested on a vphone iPad running iPadOS 27.0.1 (24A446). The iOS 27 code
+identifies the SwiftUI Settings sidebar by its data source and appends a
+scrolling footer without changing native item indices. Other OS builds and
+the compact iPhone layout are unverified.
+
+With Settings open, scroll to the bottom so the last native row and all
+expected tweaks are visible. Replace the VM name and labels as appropriate:
+
+```sh
+vphone-launchpad-cli guest rpc ipad-27.0.1 ui.tree '{"max_elements":150}' | \
+  python3 tests/check-sidebar.py AppData 'Cylinder Reborn' PowerSelector
+```
+
+## Upstream notes
+
 This is a drop-in replacement for Thomas Moore's PreferenceLoader project.
 I personally found this necessary, as there were various things about the existing PreferenceLoader I did not like.
 

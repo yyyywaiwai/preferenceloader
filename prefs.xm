@@ -2,7 +2,6 @@
 #import <Preferences/PSListController.h>
 #import <Preferences/PSBundleController.h>
 #import <Preferences/PSTableCell.h>
-#import <substrate.h>
 
 #import <dlfcn.h>
 
@@ -89,20 +88,19 @@ static BOOL _Firmware_lt_60 = NO;
 			}
 			NSMutableArray *removals = [NSMutableArray array];
 			for(PSSpecifier *spec in _specifiers) {
-				if(MSHookIvar<int>(spec, "cellType") == PSLinkCell && ![spec propertyForKey:PSBundlePathKey]) {
-					MSHookIvar<Class>(spec, "detailControllerClass") = [self class];
+				if(spec.cellType == PSLinkCell && ![spec propertyForKey:PSBundlePathKey]) {
+					spec.detailControllerClass = [self class];
 					[spec setProperty:[[self specifier] propertyForKey:PLBundleKey] forKey:PLBundleKey];
 				}
 
 				if(![PSSpecifier environmentPassesPreferenceLoaderFilter:[spec propertyForKey:PLFilterKey]])
 					[removals addObject:spec];
-
-				if(removals.count > 0) {
-					NSMutableArray *newSpecifiers = [_specifiers mutableCopy];
-					[_specifiers release];
-					[newSpecifiers removeObjectsInArray:removals];
-					_specifiers = newSpecifiers;
-				}
+			}
+			if(removals.count > 0) {
+				NSMutableArray *newSpecifiers = [_specifiers mutableCopy];
+				[_specifiers release];
+				[newSpecifiers removeObjectsInArray:removals];
+				_specifiers = newSpecifiers;
 			}
 		}
 	}
@@ -115,6 +113,32 @@ static BOOL _Firmware_lt_60 = NO;
 
 @end
 
+static NSDictionary *PLLocalizedTitles(NSDictionary *titles, NSBundle *bundle) {
+	NSMutableDictionary *result = [[titles mutableCopy] autorelease];
+	for (id key in titles) {
+		NSString *value = titles[key];
+		if ([value isKindOfClass:NSString.class])
+			result[key] = [bundle localizedStringForKey:value value:value table:nil];
+	}
+	return result;
+}
+
+static void PLLocalizeSpecifiers(NSArray *specifiers, NSBundle *bundle) {
+	NSArray *keys = @[@"headerDetailText", @"placeholder", @"staticTextMessage"];
+	if (pPSFooterTextGroupKey) keys = [keys arrayByAddingObject:*pPSFooterTextGroupKey];
+	for (PSSpecifier *spec in specifiers) {
+		if ([spec.name isKindOfClass:NSString.class])
+			spec.name = [bundle localizedStringForKey:spec.name value:spec.name table:nil];
+		if (spec.titleDictionary) spec.titleDictionary = PLLocalizedTitles(spec.titleDictionary, bundle);
+		if (spec.shortTitleDictionary) spec.shortTitleDictionary = PLLocalizedTitles(spec.shortTitleDictionary, bundle);
+		for (NSString *key in keys) {
+			NSString *value = [spec propertyForKey:key];
+			if ([value isKindOfClass:NSString.class])
+				[spec setProperty:[bundle localizedStringForKey:value value:value table:nil] forKey:key];
+		}
+	}
+}
+
 @implementation PLLocalizedListController
 - (id)navigationTitle {
 	NSString *original = [super navigationTitle];
@@ -125,36 +149,7 @@ static BOOL _Firmware_lt_60 = NO;
 	if(!_specifiers) {
 		PLLog(@"Localizing specifiers for a localized bundle.");
 		_specifiers = [super specifiers];
-		for(PSSpecifier *spec in _specifiers) {
-			if([spec name]) [spec setName:[[self bundle] localizedStringForKey:[spec name] value:[spec name] table:nil]];
-			if([spec titleDictionary]) {
-				NSMutableDictionary *newTitles = [NSMutableDictionary dictionary];
-				for(NSString *key in [spec titleDictionary]) {
-					NSString *value = [[spec titleDictionary] objectForKey:key];
-					[newTitles setObject:[[self bundle] localizedStringForKey:value value:value table:nil] forKey:key];
-				}
-				[spec setTitleDictionary:newTitles];
-			}
-			if([spec shortTitleDictionary]) {
-				NSMutableDictionary *newTitles = [NSMutableDictionary dictionary];
-				for(NSString *key in [spec shortTitleDictionary]) {
-					NSString *value = [[spec shortTitleDictionary] objectForKey:key];
-					[newTitles setObject:[[self bundle] localizedStringForKey:value value:value table:nil] forKey:key];
-				}
-				[spec setShortTitleDictionary:newTitles];
-			}
-			static NSString *localizableKeys[] = { @"headerDetailText", @"placeholder", @"staticTextMessage" };
-			for (size_t i = 0; i < sizeof(localizableKeys) / sizeof(NSString *); i++) {
-				NSString *value = [spec propertyForKey:localizableKeys[i]];
-				if(value)
-					[spec setProperty:[[self bundle] localizedStringForKey:value value:value table:nil] forKey:localizableKeys[i]];
-			}
-			if(pPSFooterTextGroupKey) {
-				NSString *value = [spec propertyForKey:*pPSFooterTextGroupKey];
-				if(value)
-					[spec setProperty:[[self bundle] localizedStringForKey:value value:value table:nil] forKey:*pPSFooterTextGroupKey];
-			}
-		}
+		PLLocalizeSpecifiers(_specifiers, [self bundle]);
 	}
 	return _specifiers;
 }
@@ -246,21 +241,16 @@ static NSArray *generateErrorSpecifiersWithText(id self, NSString *errorText, NS
 + (BOOL)environmentPassesPreferenceLoaderFilter:(NSDictionary *)filter {
 	PLLog(@"Checking filter %@", filter);
 
-	if(!filter) return YES;
-	bool valid = YES;
-
-	NSArray *coreFoundationVersion = [filter objectForKey:@"CoreFoundationVersion"];
-	if(coreFoundationVersion && coreFoundationVersion.count > 0) {
-		NSNumber *lowerBound = [coreFoundationVersion objectAtIndex:0];
-		NSNumber *upperBound = coreFoundationVersion.count > 1 ? [coreFoundationVersion objectAtIndex:1] : nil;
-		PLLog(@"%@ <= CF Version (%f) < %@", lowerBound, kCFCoreFoundationVersionNumber, upperBound);
-		valid = valid && (kCFCoreFoundationVersionNumber >= lowerBound.floatValue);
-
-		if(upperBound)
-			valid = valid && (kCFCoreFoundationVersionNumber < upperBound.floatValue);
-	}
-	PLLog(valid ? @"Filter matched" : @"Filter did not match");
-	return valid;
+	if (!filter) return YES;
+	if (![filter isKindOfClass:NSDictionary.class]) return NO;
+	NSArray *bounds = filter[@"CoreFoundationVersion"];
+	if (!bounds) return YES;
+	if (![bounds isKindOfClass:NSArray.class]) return NO;
+	if (!bounds.count) return YES;
+	NSNumber *lower = bounds[0];
+	NSNumber *upper = bounds.count > 1 ? bounds[1] : nil;
+	if (![lower respondsToSelector:@selector(doubleValue)] || (upper && ![upper respondsToSelector:@selector(doubleValue)])) return NO;
+	return kCFCoreFoundationVersionNumber >= lower.doubleValue && (!upper || kCFCoreFoundationVersionNumber < upper.doubleValue);
 }
 
 - (NSBundle *)preferenceLoaderBundle {
@@ -277,7 +267,7 @@ static void pl_loadFailedBundle(NSString *bundlePath, PSSpecifier *specifier, NS
 	[specifier setProperty:[error localizedDescription] forKey:@"errorText"];
 	NSDictionary *errorInfo = [error userInfo];
 	[specifier setProperty:[errorInfo objectForKey:@"NSDebugDescription"]?:[errorInfo description] forKey:@"errorDetailText"];
-	MSHookIvar<Class>(specifier, "detailControllerClass") = [PLFailedBundleListController class];
+	specifier.detailControllerClass = [PLFailedBundleListController class];
 	[specifier removePropertyForKey:PSBundleIsControllerKey];
 	[specifier removePropertyForKey:PSActionKey];
 	[specifier removePropertyForKey:PSBundlePathKey];
@@ -290,6 +280,7 @@ static void pl_lazyLoadBundleCore(id self, SEL _cmd, PSSpecifier *specifier, voi
 	PLLog(@"%%orig is %p.", _orig);
 
 	_orig(self, _cmd, specifier); // NB: This removes the PSLazilyLoadedBundleKey property.
+	if (!bundlePath) return;
 	NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
 	NSError *error = nil;
 	if(![bundle isLoaded] && ![bundle loadAndReturnError:&error]) {
@@ -317,11 +308,10 @@ static void pl_lazyLoadBundleCore(id self, SEL _cmd, PSSpecifier *specifier, voi
 %end
 
 %hook PSListController
-%new
+%new(@@:@)
 - (PSViewController *)controllerForSpecifier:(PSSpecifier *)specifier
 {
-	%log();
-	Class detailClass = [specifier respondsToSelector:@selector(detailControllerClass)] ? [specifier detailControllerClass] : MSHookIvar<Class>(specifier, "detailControllerClass");
+	Class detailClass = specifier.detailControllerClass;
 	if (!detailClass)
 		detailClass = [PLCustomListController class];
 	if (![detailClass isSubclassOfClass:[PSViewController class]])
@@ -342,6 +332,21 @@ static void pl_lazyLoadBundleCore(id self, SEL _cmd, PSSpecifier *specifier, voi
 	}
 	return [result autorelease];
 }
+%end
+
+%group SidebarLocalization
+%hook PSListController
+- (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target {
+	NSArray *result = %orig;
+	if (self.specifier.preferenceLoaderBundle && ![self isKindOfClass:PLCustomListController.class]) {
+		// Some panes ship Localizable.strings instead of a table named after the plist.
+		NSBundle *bundle = [NSBundle bundleForClass:[self class]];
+		if ([bundle.bundlePath.pathExtension isEqualToString:@"bundle"] && [bundle pathForResource:@"Localizable" ofType:@"strings"])
+			PLLocalizeSpecifiers(result, bundle);
+	}
+	return result;
+}
+%end
 %end
 
 %group Rootful
@@ -406,6 +411,43 @@ static void pl_lazyLoadBundleCore(id self, SEL _cmd, PSSpecifier *specifier, voi
 
 @implementation PSListController (libprefs)
 
+- (NSMutableArray<PSSpecifier *> *)preferenceLoaderSpecifiers {
+#if SIMULATOR
+	NSString *directory = @"/opt/simject/PreferenceLoader/Preferences";
+#else
+	NSString *directory = @"/var/jb/Library/PreferenceLoader/Preferences";
+#endif
+	NSMutableArray *result = [NSMutableArray array];
+	for (NSString *file in [[NSFileManager defaultManager] subpathsOfDirectoryAtPath:directory error:NULL]) {
+		if (![file.pathExtension isEqualToString:@"plist"]) continue;
+		NSString *path = [directory stringByAppendingPathComponent:file];
+		NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:path];
+		NSDictionary *entry = plist[@"entry"];
+		if (![entry isKindOfClass:[NSDictionary class]] || !entry.count ||
+		    (entry[@"label"] && ![entry[@"label"] isKindOfClass:NSString.class]) ||
+		    (entry[@"bundle"] && ![entry[@"bundle"] isKindOfClass:NSString.class]) ||
+		    (entry[@"bundlePath"] && ![entry[@"bundlePath"] isKindOfClass:NSString.class]) ||
+		    ![PSSpecifier environmentPassesPreferenceLoaderFilter:plist[@"filter"] ?: plist[PLFilterKey]] ||
+		    ![PSSpecifier environmentPassesPreferenceLoaderFilter:entry[PLFilterKey]]) continue;
+
+		@try {
+			NSArray *specs = [self specifiersFromEntry:entry
+			    sourcePreferenceLoaderBundlePath:path.stringByDeletingLastPathComponent
+			    title:file.lastPathComponent.stringByDeletingPathExtension];
+			for (PSSpecifier *specifier in specs) {
+				if ([specifier.name isKindOfClass:NSString.class] && specifier.name.length)
+					[result addObject:specifier];
+			}
+		} @catch (NSException *exception) {
+			NSLog(@"PreferenceLoader: skipping %@ (%@)", file, exception.name);
+		}
+	}
+	[result sortUsingComparator:^NSComparisonResult(PSSpecifier *a, PSSpecifier *b) {
+		return [a.name localizedCaseInsensitiveCompare:b.name];
+	}];
+	return result;
+}
+
 - (NSArray *)specifiersFromEntry:(NSDictionary *)entry sourcePreferenceLoaderBundlePath:(NSString *)sourceBundlePath title:(NSString *)title {
 	NSDictionary *specifierPlist = [NSDictionary dictionaryWithObjectsAndKeys:[NSArray arrayWithObjects:entry, nil], @"items", nil];
 
@@ -468,7 +510,7 @@ static void pl_lazyLoadBundleCore(id self, SEL _cmd, PSSpecifier *specifier, voi
 	} else {
 		// There really should only be one specifier.
 		PSSpecifier *specifier = [specs objectAtIndex:0];
-		MSHookIvar<Class>(specifier, "detailControllerClass") = isLocalizedBundle ? [PLLocalizedListController class] : [PLCustomListController class];
+		specifier.detailControllerClass = isLocalizedBundle ? [PLLocalizedListController class] : [PLCustomListController class];
 		[specifier setProperty:prefBundle forKey:PLBundleKey];
 
 		if(![[specifier propertyForKey:PSTitleKey] isEqualToString:title]) {
@@ -495,7 +537,9 @@ static void pl_lazyLoadBundleCore(id self, SEL _cmd, PSSpecifier *specifier, voi
 		%init(Firmware_ge_60);
 	}
 
-	if (!ROOTLESS) {
+	if (@available(iOS 27.0, *)) {
+		%init(SidebarLocalization);
+	} else if (!ROOTLESS) {
 		%init(Rootful);
 	}
 

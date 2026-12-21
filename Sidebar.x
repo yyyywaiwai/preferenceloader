@@ -1,0 +1,253 @@
+#import "prefs.h"
+
+static NSString *const PLFooterKind = @"PreferenceLoader.SettingsFooter";
+static const CGFloat PLRowHeight = 52.5;
+
+@interface PSListController (PLNavigation)
+- (void)lazyLoadBundle:(PSSpecifier *)specifier;
+- (PSViewController *)controllerForSpecifier:(PSSpecifier *)specifier;
+@end
+
+static UIImage *PLIcon(PSSpecifier *specifier) {
+	UIImage *image = [specifier propertyForKey:PSIconImageKey];
+	if (![image isKindOfClass:UIImage.class]) {
+		NSString *icon = [specifier propertyForKey:PSBundleIconPathKey];
+		NSString *path = [specifier propertyForKey:PSLazilyLoadedBundleKey];
+		NSBundle *bundle = path ? [NSBundle bundleWithPath:path] : specifier.preferenceLoaderBundle;
+		image = [icon isKindOfClass:NSString.class] && bundle ? [UIImage imageNamed:icon inBundle:bundle compatibleWithTraitCollection:nil] : nil;
+	}
+	if (!image) return [UIImage systemImageNamed:@"gearshape.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22]];
+	CGRect bounds = CGRectMake(0, 0, 28, 28);
+	UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:bounds.size];
+	return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+		[[UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:6.5] addClip];
+		[image drawInRect:bounds];
+	}];
+}
+
+@interface PLSidebarController : PSListController {
+	__weak UICollectionView *_sidebar;
+	__weak UIViewController *_owner;
+	__weak PSViewController *_pane;
+	NSCollectionLayoutBoundarySupplementaryItem *_footer;
+	__weak UICollectionViewCompositionalLayout *_footerLayout;
+	NSIndexPath *_nativeSelection;
+	UIStackView *_rows;
+}
+- (instancetype)initWithSidebar:(UICollectionView *)sidebar;
+- (void)attachToFooter:(UICollectionReusableView *)footer;
+- (void)updateFooter;
+- (void)didClosePane:(PSViewController *)pane;
+@end
+
+@implementation PLSidebarController
+- (instancetype)initWithSidebar:(UICollectionView *)sidebar {
+	if ((self = [super init])) {
+		_sidebar = sidebar;
+		UIResponder *responder = sidebar;
+		while (responder && ![responder isKindOfClass:UIViewController.class]) responder = responder.nextResponder;
+		_owner = (UIViewController *)responder;
+		_specifiers = [self preferenceLoaderSpecifiers];
+		if (_specifiers.count) {
+			NSCollectionLayoutSize *size = [NSCollectionLayoutSize sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1]
+			    heightDimension:[NSCollectionLayoutDimension estimatedDimension:_specifiers.count * PLRowHeight + 10]];
+			_footer = [NSCollectionLayoutBoundarySupplementaryItem boundarySupplementaryItemWithLayoutSize:size
+			    elementKind:PLFooterKind alignment:NSRectAlignmentBottom];
+		}
+	}
+	return self;
+}
+
+// SwiftUI reuses the sidebar for search results; do not append unrelated tweaks there.
+- (void)updateFooter {
+	if (!_footer) return;
+	UISearchController *search = _owner.navigationItem.searchController;
+	BOOL visible = !(search.active && search.searchBar.searchTextField.hasText);
+	// SwiftUI can reselect the underlying system pane after an appearance change.
+	if (visible && _pane && _nativeSelection && [_sidebar.indexPathsForSelectedItems containsObject:_nativeSelection])
+		[_sidebar deselectItemAtIndexPath:_nativeSelection animated:NO];
+	UICollectionViewCompositionalLayout *layout = (id)_sidebar.collectionViewLayout;
+	UICollectionViewCompositionalLayout *desired = visible ? layout : nil;
+	if (_footerLayout == desired) return;
+	if (![layout isKindOfClass:UICollectionViewCompositionalLayout.class]) return;
+	_footerLayout = desired;
+	UICollectionViewCompositionalLayoutConfiguration *config = layout.configuration;
+	NSMutableArray *items = [config.boundarySupplementaryItems mutableCopy];
+	for (NSCollectionLayoutBoundarySupplementaryItem *item in config.boundarySupplementaryItems) {
+		if ([item.elementKind isEqualToString:PLFooterKind]) [items removeObject:item];
+	}
+	if (visible) [items addObject:_footer];
+	config.boundarySupplementaryItems = items;
+	layout.configuration = config;
+}
+
+- (void)attachToFooter:(UICollectionReusableView *)footer {
+	if (_rows.superview == footer) return;
+	if (!_rows) {
+		_rows = [UIStackView new];
+		_rows.axis = UILayoutConstraintAxisVertical;
+		_rows.translatesAutoresizingMaskIntoConstraints = NO;
+		for (PSSpecifier *specifier in _specifiers) {
+			UIButtonConfiguration *style = [UIButtonConfiguration plainButtonConfiguration];
+			style.title = specifier.name;
+			style.image = PLIcon(specifier);
+			style.imagePadding = 8;
+			style.contentInsets = NSDirectionalEdgeInsetsMake(12, 14, 12, 14);
+			style.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+			UIButton *button = [UIButton buttonWithConfiguration:style primaryAction:nil];
+			button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+			button.accessibilityIdentifier = [@"PreferenceLoader." stringByAppendingString:specifier.name];
+			button.tag = _rows.arrangedSubviews.count;
+			button.configurationUpdateHandler = ^(UIButton *row) {
+				UIButtonConfiguration *config = row.configuration;
+				config.baseForegroundColor = row.selected ? UIColor.whiteColor : UIColor.labelColor;
+				config.background.backgroundColor = row.selected ? UIColor.systemBlueColor : UIColor.clearColor;
+				row.configuration = config;
+			};
+			[button.heightAnchor constraintGreaterThanOrEqualToConstant:PLRowHeight].active = YES;
+			[button addTarget:self action:@selector(openPreference:) forControlEvents:UIControlEventPrimaryActionTriggered];
+			[_rows addArrangedSubview:button];
+		}
+	}
+	[footer addSubview:_rows];
+	[NSLayoutConstraint activateConstraints:@[
+		[_rows.topAnchor constraintEqualToAnchor:footer.topAnchor],
+		[_rows.leadingAnchor constraintEqualToAnchor:footer.leadingAnchor constant:16],
+		[_rows.trailingAnchor constraintEqualToAnchor:footer.trailingAnchor constant:-16],
+		[_rows.bottomAnchor constraintEqualToAnchor:footer.bottomAnchor constant:-10]
+	]];
+}
+
+- (void)openPreference:(UIButton *)sender {
+	UISplitViewController *split = _owner.splitViewController;
+	UINavigationController *navigation = _owner.navigationController;
+	BOOL expanded = split && !split.collapsed;
+	if (expanded) {
+		UIViewController *secondary = [split viewControllerForColumn:UISplitViewControllerColumnSecondary];
+		navigation = [secondary isKindOfClass:UINavigationController.class] ? (id)secondary : secondary.navigationController;
+	}
+	if (!navigation || navigation.transitionCoordinator || (NSUInteger)sender.tag >= _specifiers.count) return;
+
+	PSSpecifier *specifier = _specifiers[sender.tag];
+	PSViewController *controller = nil;
+	@try {
+		if ([specifier propertyForKey:PSLazilyLoadedBundleKey]) [self lazyLoadBundle:specifier];
+		controller = [self controllerForSpecifier:specifier];
+	} @catch (NSException *exception) {
+		NSLog(@"PreferenceLoader: failed to open %@ (%@)", specifier.name, exception.name);
+	}
+	if (!controller) {
+		UIAlertController *alert = [UIAlertController alertControllerWithTitle:specifier.name
+		    message:@"Could not load this preference pane." preferredStyle:UIAlertControllerStyleAlert];
+		[alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+		[navigation presentViewController:alert animated:YES completion:nil];
+		return;
+	}
+	if (!controller.title) controller.title = specifier.name;
+
+	// Preserve the native stack, but replace the previous tweak and any subpanes.
+	NSArray *stack = navigation.viewControllers;
+	UIViewController *page = _pane;
+	while (page.parentViewController && page.parentViewController != navigation) page = page.parentViewController;
+	NSUInteger index = page ? [stack indexOfObjectIdenticalTo:page] : NSNotFound;
+	_pane = controller;
+	if (expanded) {
+		NSIndexPath *selection = _sidebar.indexPathsForSelectedItems.firstObject;
+		if (selection) {
+			_nativeSelection = selection;
+			[_sidebar deselectItemAtIndexPath:selection animated:NO];
+		}
+		for (UIButton *row in _rows.arrangedSubviews) row.selected = (row == sender);
+	}
+	if (index != NSNotFound && index > 0) {
+		[navigation popToViewController:stack[index - 1] animated:NO];
+		// Let SwiftUI finish removing the old hosting controller before the next push.
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (self->_pane == controller) [navigation pushViewController:controller animated:NO];
+		});
+	} else {
+		[navigation pushViewController:controller animated:!expanded];
+	}
+}
+
+- (void)didClosePane:(PSViewController *)pane {
+	if (pane && pane != _pane) return;
+	_pane = nil;
+	for (UIButton *row in _rows.arrangedSubviews) row.selected = NO;
+	if (pane && _nativeSelection && !_sidebar.indexPathsForSelectedItems.count &&
+	    _nativeSelection.section < _sidebar.numberOfSections &&
+	    _nativeSelection.item < [_sidebar numberOfItemsInSection:_nativeSelection.section]) {
+		[_sidebar selectItemAtIndexPath:_nativeSelection animated:NO scrollPosition:UICollectionViewScrollPositionNone];
+	}
+	_nativeSelection = nil;
+}
+@end
+
+@interface PLSidebarCollectionView : UICollectionView
+@property (nonatomic, strong) PLSidebarController *pl_sidebar;
+@end
+
+%group SidebarDataSource
+%hook PLSidebarDataSource
+- (void)collectionView:(PLSidebarCollectionView *)view didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
+	[view.pl_sidebar didClosePane:nil];
+	%orig;
+}
+
+- (UICollectionReusableView *)collectionView:(PLSidebarCollectionView *)view viewForSupplementaryElementOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)indexPath {
+	if (![kind isEqualToString:PLFooterKind]) return %orig;
+	UICollectionReusableView *footer = [view dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:kind forIndexPath:indexPath];
+	[view.pl_sidebar attachToFooter:footer];
+	return footer;
+}
+%end
+%end
+
+%hook PSViewController
+- (void)didMoveToParentViewController:(UIViewController *)parent {
+	%orig;
+	if (!parent) {
+		PLSidebarController *loader = (id)[self parentController];
+		if ([loader isKindOfClass:PLSidebarController.class]) [loader didClosePane:self];
+	}
+}
+%end
+
+%hook PLSidebarCollectionView
+%property (nonatomic, strong) PLSidebarController *pl_sidebar;
+
+- (void)didMoveToWindow {
+	%orig;
+	PLSidebarCollectionView *view = self;
+	if (!view.window || view.pl_sidebar) return;
+	Class source = [view.dataSource class];
+	if (!source || !strstr(class_getName(source), "SettingsSidebarListItemIdentifier")) return;
+	if (![view.collectionViewLayout isKindOfClass:UICollectionViewCompositionalLayout.class]) return;
+	if (![source instancesRespondToSelector:@selector(collectionView:viewForSupplementaryElementOfKind:atIndexPath:)] ||
+	    ![source instancesRespondToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) return;
+
+	static Class sidebarSource;
+	if (!sidebarSource) {
+		sidebarSource = source;
+		%init(SidebarDataSource, PLSidebarDataSource = source);
+	}
+	if (source != sidebarSource) return;
+
+	// A layout-wide footer scrolls with the list without changing SwiftUI's section or item indices.
+	view.pl_sidebar = [[PLSidebarController alloc] initWithSidebar:view];
+	if (!view.pl_sidebar.specifiers.count) return;
+	[view registerClass:UICollectionReusableView.class forSupplementaryViewOfKind:PLFooterKind withReuseIdentifier:PLFooterKind];
+	[view.pl_sidebar updateFooter];
+}
+
+- (void)layoutSubviews {
+	%orig;
+	[[(PLSidebarCollectionView *)self pl_sidebar] updateFooter];
+}
+%end
+
+%ctor {
+	if (@available(iOS 27.0, *)) {
+		%init(PLSidebarCollectionView = NSClassFromString(@"SwiftUI.UpdateCoalescingCollectionView") ?: UICollectionView.class);
+	}
+}

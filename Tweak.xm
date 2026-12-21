@@ -1,5 +1,4 @@
 #import <Preferences/Preferences.h>
-#import <substrate.h>
 #import <dlfcn.h>
 
 #import "prefs.h"
@@ -9,7 +8,7 @@
 
 /* {{{ Imports (Preferences.framework) */
 // Weak (3.2+, dlsym)
-static NSString **pPSTableCellUseEtchedAppearanceKey = NULL;
+static NSString * const *pPSTableCellUseEtchedAppearanceKey = NULL;
 /* }}} */
 
 /* {{{ UIDevice 3.2 Additions */
@@ -22,12 +21,12 @@ static NSString **pPSTableCellUseEtchedAppearanceKey = NULL;
 static BOOL _Firmware_lt_60 = NO;
 /* }}} */
 
-%hook PrefsListController
 static NSMutableArray *_loadedSpecifiers = nil;
 static NSInteger _extraPrefsGroupSectionID = 0;
 
 /* {{{ iPad Hooks */
 %group iPad
+%hook PrefsListController
 - (NSString *)tableView:(UITableView *)view titleForHeaderInSection:(NSInteger)section {
 	if([_loadedSpecifiers count] == 0) return %orig;
 	if(section == _extraPrefsGroupSectionID) return _Firmware_lt_60 ? @"Extensions" : NULL;
@@ -40,58 +39,19 @@ static NSInteger _extraPrefsGroupSectionID = 0;
 	return %orig;
 }
 %end
+%end
 /* }}} */
 
-static NSInteger PSSpecifierSort(PSSpecifier *a1, PSSpecifier *a2, void *context) {
-	NSString *string1 = [a1 name];
-	NSString *string2 = [a2 name];
-	return [string1 localizedCaseInsensitiveCompare:string2];
-}
-
+%hook PrefsListController
 - (id)specifiers {
 	bool first = (MSHookIvar<id>(self, "_specifiers") == nil);
 	if(first) {
 		PLLog(@"initial invocation for -specifiers");
 		%orig;
-		[_loadedSpecifiers release];
-		_loadedSpecifiers = [[NSMutableArray alloc] init];
-		#if SIMULATOR
-		NSArray *subpaths = [[NSFileManager defaultManager] subpathsOfDirectoryAtPath:@"/opt/simject/PreferenceLoader/Preferences" error:NULL];
-		#else
-		NSArray *subpaths = [[NSFileManager defaultManager] subpathsOfDirectoryAtPath:@"/var/jb/Library/PreferenceLoader/Preferences" error:NULL];
-		#endif
-		for(NSString *item in subpaths) {
-			if(![[item pathExtension] isEqualToString:@"plist"]) continue;
-			PLLog(@"processing %@", item);
-			#if SIMULATOR
-			NSString *fullPath = [NSString stringWithFormat:@"/opt/simject/PreferenceLoader/Preferences/%@", item];
-			#else
-			NSString *fullPath = [NSString stringWithFormat:@"/var/jb/Library/PreferenceLoader/Preferences/%@", item];
-			#endif
-			NSDictionary *plPlist = [NSDictionary dictionaryWithContentsOfFile:fullPath];
-			if(![PSSpecifier environmentPassesPreferenceLoaderFilter:[plPlist objectForKey:@"filter"] ?: [plPlist objectForKey:PLFilterKey]]) continue;
-
-			NSDictionary *entry = [plPlist objectForKey:@"entry"];
-			if(!entry) continue;
-			PLLog(@"found an entry key for %@!", item);
-
-			if(![PSSpecifier environmentPassesPreferenceLoaderFilter:[entry objectForKey:PLFilterKey]]) continue;
-
-			NSArray *specs = [self specifiersFromEntry:entry sourcePreferenceLoaderBundlePath:[fullPath stringByDeletingLastPathComponent] title:[[item lastPathComponent] stringByDeletingPathExtension]];
-			if(!specs) continue;
-
-			// But it's possible for there to be more than one with an isController == 0 (PSBundleController) bundle.
-			// so, set all the specifiers to etched mode (if necessary).
-			if(pPSTableCellUseEtchedAppearanceKey && [UIDevice instancesRespondToSelector:@selector(isWildcat)] && [[UIDevice currentDevice] isWildcat])
-				for(PSSpecifier *specifier in specs) {
-					[specifier setProperty:[NSNumber numberWithBool:1] forKey:*pPSTableCellUseEtchedAppearanceKey];
-				}
-
-			PLLog(@"appending to the array!");
-			[_loadedSpecifiers addObjectsFromArray:specs];
-		}
-
-		[_loadedSpecifiers sortUsingFunction:(NSInteger (*)(id, id, void *))&PSSpecifierSort context:NULL];
+		_loadedSpecifiers = [(PSListController *)self preferenceLoaderSpecifiers];
+		if(pPSTableCellUseEtchedAppearanceKey && [UIDevice instancesRespondToSelector:@selector(isWildcat)] && [[UIDevice currentDevice] isWildcat])
+			for(PSSpecifier *specifier in _loadedSpecifiers)
+				[specifier setProperty:@YES forKey:*pPSTableCellUseEtchedAppearanceKey];
 
 		if([_loadedSpecifiers count] > 0) {
 			PLLog(@"so we gots us some specifiers! that's awesome! let's add them to the list...");
@@ -106,8 +66,9 @@ static NSInteger PSSpecifierSort(PSSpecifier *a1, PSSpecifier *a2, void *context
 			}
 			NSInteger group, row;
 			NSInteger firstindex;
-			if ([self getGroup:&group row:&row ofSpecifierID:_Firmware_lt_60 ? @"General" : @"TWITTER"]) {
-				firstindex = [self indexOfGroup:group] + [[self specifiersInGroup:group] count];
+			PSListController *root = (PSListController *)self;
+			if ([root getGroup:&group row:&row ofSpecifierID:_Firmware_lt_60 ? @"General" : @"TWITTER"]) {
+				firstindex = [root indexOfGroup:group] + [[root specifiersInGroup:group] count];
 				PLLog(@"Adding to the end of group %ld at index %ld", (long)group, (long)firstindex);
 			} else {
 				firstindex = [_specifiers count];
@@ -121,7 +82,7 @@ static NSInteger PSSpecifierSort(PSSpecifier *a1, PSSpecifier *a2, void *context
 			PLLog(@"getting group index");
 			NSUInteger groupIndex = 0;
 			for(PSSpecifier *spec in _specifiers) {
-				if(MSHookIvar<NSInteger>(spec, "cellType") != PSGroupCell) continue;
+				if(spec.cellType != PSGroupCell) continue;
 				if(spec == groupSpecifier) break;
 				++groupIndex;
 			}
@@ -134,6 +95,7 @@ static NSInteger PSSpecifierSort(PSSpecifier *a1, PSSpecifier *a2, void *context
 %end
 
 %ctor {
+	if (@available(iOS 27.0, *)) return; // The root list is now a SwiftUI sidebar.
 	Class targetRootClass = objc_getClass("PSUIPrefsListController");
 	if (targetRootClass == Nil) {
 		targetRootClass = objc_getClass("PrefsListController");
@@ -141,16 +103,17 @@ static NSInteger PSSpecifierSort(PSSpecifier *a1, PSSpecifier *a2, void *context
 	if (targetRootClass == Nil) {
 		targetRootClass = objc_getClass("PSGGeneralController");
 	}
+	if (!targetRootClass) return;
 	PLLog(@"targetRootClass = %s", class_getName(targetRootClass));
 	%init(PrefsListController = targetRootClass);
 
 	_Firmware_lt_60 = kCFCoreFoundationVersionNumber < 793.00;
 	if(([UIDevice instancesRespondToSelector:@selector(isWildcat)] && [[UIDevice currentDevice] isWildcat]))
-		%init(iPad);
+		%init(iPad, PrefsListController = targetRootClass);
 
 	void *preferencesHandle = dlopen("/System/Library/PrivateFrameworks/Preferences.framework/Preferences", RTLD_LAZY | RTLD_NOLOAD);
 	if(preferencesHandle) {
-		pPSTableCellUseEtchedAppearanceKey = (NSString **)dlsym(preferencesHandle, "PSTableCellUseEtchedAppearanceKey");
+		pPSTableCellUseEtchedAppearanceKey = (NSString * const *)dlsym(preferencesHandle, "PSTableCellUseEtchedAppearanceKey");
 		dlclose(preferencesHandle);
 	}
 }

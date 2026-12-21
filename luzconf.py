@@ -5,7 +5,7 @@ from luz import Control, Meta, Module
 
 meta = Meta(
     debug=False,
-    sdk="iPhoneOS14.5.sdk",
+    sdk="iPhoneOS16.5.sdk",
     rootless=True,
     archs=[
         # "armv7",
@@ -21,7 +21,7 @@ if meta.rootless:
 
 # My repo
 additional_fields: dict = {
-    "maintainer": "Dhinak G <dhinak@dhinak.net>",
+    "maintainer": "yyyywaiwai",
 }
 # BigBoss
 # additional_fields: dict = {
@@ -40,10 +40,10 @@ additional_fields: dict = {
 control = Control(
     name="PreferenceLoader",
     id="preferenceloader",
-    version="2.2.7",
-    author="Dhinak G <dhinak@dhinak.net>",
-    description="load preferences in style",
-    depends=["mobilesubstrate"],
+    version="2.4.0~ios27.2",
+    author="Dustin Howett, Dhinak G, yyyywaiwai",
+    description="Load tweak preferences in Settings, including the iOS 27 sidebar.",
+    depends=["mobilesubstrate", "firmware (>= 15.0)"],
     section="System",
     architecture="iphoneos-arm64" if meta.rootless else "iphoneos-arm",
     **additional_fields,
@@ -69,6 +69,10 @@ def copy_libprefs_headers():
 def create_preference_folders():
     (meta.root_dir / "Library/PreferenceLoader/Preferences").mkdir(parents=True, exist_ok=True)
     (meta.root_dir / "Library/PreferenceBundles").mkdir(parents=True, exist_ok=True)
+    doc_dir = meta.root_dir / "usr/share/doc/preferenceloader"
+    doc_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("LICENSE", "COPYING"):
+        shutil.copyfile(name, doc_dir / name)
 
 
 libprefs_compatibility_version = "2.2.0"
@@ -95,11 +99,11 @@ modules = [
         c_flags=global_c_flags,
     ),
     Module(
-        ["Tweak.xm"],
+        ["Tweak.xm", "Sidebar.x"],
         "PreferenceLoader",
         "tweak",
         filter={"bundles": ["com.apple.Preferences"]},
-        use_arc=False,
+        use_arc=True,
         frameworks=["UIKit"],
         private_frameworks=["Preferences"],
         libraries=["prefs"],

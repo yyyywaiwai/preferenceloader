@@ -1,6 +1,7 @@
 #import <Preferences/Preferences.h>
 
 @interface PSListController (libprefs)
+- (NSMutableArray<PSSpecifier *> *)preferenceLoaderSpecifiers;
 - (NSArray *)specifiersFromEntry:(NSDictionary *)entry sourcePreferenceLoaderBundlePath:(NSString *)sourceBundlePath title:(NSString *)title;
 @end
 
