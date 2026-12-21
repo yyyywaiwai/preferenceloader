@@ -1,8 +1,9 @@
 # PreferenceLoader for iOS 27
 
 This fork of [dhinakg/preferenceloader](https://github.com/dhinakg/preferenceloader)
-adds each tweak directly below the last system row in Settings. On iPad, tapping
-a row opens its preferences in the detail column. Switching tweaks replaces
+adds each tweak directly below the last system row in Settings. In compact
+layouts the rows form a rounded group; Back returns directly from a tweak's
+root pane to Settings. In two-column layouts, switching tweaks replaces
 the previous pane, including its subpages. Back returns to the system pane.
 
 ## Build and install
@@ -23,10 +24,10 @@ or separate Tweaks menu is needed.
 
 ## Verification
 
-Tested on a vphone iPad running iPadOS 27.0.1 (24A446). The iOS 27 code
+Tested in two-column and compact (390 × 844 pt) layouts on a vphone iPad
+running iPadOS 27.0.1 (24A446), not on a physical iPhone. The iOS 27 code
 identifies the SwiftUI Settings sidebar by its data source and appends a
-scrolling footer without changing native item indices. Other OS builds and
-the compact iPhone layout are unverified.
+scrolling footer without changing native item indices.
 
 With Settings open, scroll to the bottom so the last native row and all
 expected tweaks are visible. Replace the VM name and labels as appropriate:
@@ -35,6 +36,9 @@ expected tweaks are visible. Replace the VM name and labels as appropriate:
 vphone-launchpad-cli guest rpc ipad-27.0.1 ui.tree '{"max_elements":150}' | \
   python3 tests/check-sidebar.py AppData 'Cylinder Reborn' PowerSelector
 ```
+
+In single-column mode, `sh tests/check-compact.sh VM AppData 'Cylinder Reborn' PowerSelector`
+also opens each pane and checks that one Back tap restores the list (requires `jq`).
 
 ## Upstream notes
 

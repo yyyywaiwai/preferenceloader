@@ -25,6 +25,27 @@ static UIImage *PLIcon(PSSpecifier *specifier) {
 	}];
 }
 
+static void PLAddDisclosure(UIButton *button) {
+	UIImageSymbolConfiguration *symbol = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
+	UIImageView *arrow = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.forward" withConfiguration:symbol]];
+	arrow.tintColor = UIColor.tertiaryLabelColor;
+	arrow.translatesAutoresizingMaskIntoConstraints = NO;
+	[button addSubview:arrow];
+	[arrow.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-17].active = YES;
+	[arrow.centerYAnchor constraintEqualToAnchor:button.centerYAnchor].active = YES;
+	if (!button.tag) return;
+	UIView *line = [UIView new];
+	line.backgroundColor = UIColor.separatorColor;
+	line.translatesAutoresizingMaskIntoConstraints = NO;
+	[button addSubview:line];
+	[NSLayoutConstraint activateConstraints:@[
+		[line.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:56],
+		[line.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-16],
+		[line.topAnchor constraintEqualToAnchor:button.topAnchor],
+		[line.heightAnchor constraintEqualToConstant:1]
+	]];
+}
+
 @interface PLSidebarController : PSListController {
 	__weak UICollectionView *_sidebar;
 	__weak UIViewController *_owner;
@@ -37,6 +58,7 @@ static UIImage *PLIcon(PSSpecifier *specifier) {
 - (instancetype)initWithSidebar:(UICollectionView *)sidebar;
 - (void)attachToFooter:(UICollectionReusableView *)footer;
 - (void)updateFooter;
+- (void)didAttachPane:(PSViewController *)pane;
 - (void)didClosePane:(PSViewController *)pane;
 @end
 
@@ -83,25 +105,35 @@ static UIImage *PLIcon(PSSpecifier *specifier) {
 
 - (void)attachToFooter:(UICollectionReusableView *)footer {
 	if (_rows.superview == footer) return;
+	UISplitViewController *split = _owner.splitViewController;
+	BOOL grouped = !split || split.collapsed;
 	if (!_rows) {
 		_rows = [UIStackView new];
 		_rows.axis = UILayoutConstraintAxisVertical;
 		_rows.translatesAutoresizingMaskIntoConstraints = NO;
+		if (grouped) {
+			_rows.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+			_rows.layer.cornerRadius = PLRowHeight / 2;
+			_rows.layer.cornerCurve = kCACornerCurveContinuous;
+			_rows.clipsToBounds = YES;
+		}
 		for (PSSpecifier *specifier in _specifiers) {
 			UIButtonConfiguration *style = [UIButtonConfiguration plainButtonConfiguration];
 			style.title = specifier.name;
 			style.image = PLIcon(specifier);
-			style.imagePadding = 8;
-			style.contentInsets = NSDirectionalEdgeInsetsMake(12, 14, 12, 14);
-			style.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+			style.imagePadding = grouped ? 14 : 8;
+			style.contentInsets = NSDirectionalEdgeInsetsMake(12, 14, 12, grouped ? 36 : 14);
+			style.cornerStyle = grouped ? UIButtonConfigurationCornerStyleFixed : UIButtonConfigurationCornerStyleCapsule;
 			UIButton *button = [UIButton buttonWithConfiguration:style primaryAction:nil];
 			button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
 			button.accessibilityIdentifier = [@"PreferenceLoader." stringByAppendingString:specifier.name];
 			button.tag = _rows.arrangedSubviews.count;
+			if (grouped) PLAddDisclosure(button);
 			button.configurationUpdateHandler = ^(UIButton *row) {
 				UIButtonConfiguration *config = row.configuration;
 				config.baseForegroundColor = row.selected ? UIColor.whiteColor : UIColor.labelColor;
-				config.background.backgroundColor = row.selected ? UIColor.systemBlueColor : UIColor.clearColor;
+				config.background.backgroundColor = row.selected ? UIColor.systemBlueColor :
+				    (row.highlighted ? UIColor.systemFillColor : UIColor.clearColor);
 				row.configuration = config;
 			};
 			[button.heightAnchor constraintGreaterThanOrEqualToConstant:PLRowHeight].active = YES;
@@ -111,7 +143,7 @@ static UIImage *PLIcon(PSSpecifier *specifier) {
 	}
 	[footer addSubview:_rows];
 	[NSLayoutConstraint activateConstraints:@[
-		[_rows.topAnchor constraintEqualToAnchor:footer.topAnchor],
+		[_rows.topAnchor constraintEqualToAnchor:footer.topAnchor constant:grouped ? 15 : 0],
 		[_rows.leadingAnchor constraintEqualToAnchor:footer.leadingAnchor constant:16],
 		[_rows.trailingAnchor constraintEqualToAnchor:footer.trailingAnchor constant:-16],
 		[_rows.bottomAnchor constraintEqualToAnchor:footer.bottomAnchor constant:-10]
@@ -170,6 +202,21 @@ static UIImage *PLIcon(PSSpecifier *specifier) {
 	}
 }
 
+- (void)didAttachPane:(PSViewController *)pane {
+	UINavigationController *nav = pane.navigationController;
+	if (_pane != pane || nav != _owner.navigationController) return;
+	NSArray<UIViewController *> *stack = nav.viewControllers;
+	// Collapsed SwiftUI inserts an empty detail between Settings and the hosted pane.
+	if (stack.count < 3 || stack[stack.count - 3] != _owner || stack.lastObject != pane.parentViewController) return;
+	void (^finish)(id<UIViewControllerTransitionCoordinatorContext>) = ^(id<UIViewControllerTransitionCoordinatorContext> context) {
+		if (context.isCancelled || ![nav.viewControllers isEqualToArray:stack]) return;
+		NSMutableArray *pages = [stack mutableCopy];
+		[pages removeObjectAtIndex:pages.count - 2];
+		[nav setViewControllers:pages animated:NO];
+	};
+	if (![nav.transitionCoordinator animateAlongsideTransition:nil completion:finish]) finish(nil);
+}
+
 - (void)didClosePane:(PSViewController *)pane {
 	if (pane && pane != _pane) return;
 	_pane = nil;
@@ -206,10 +253,10 @@ static UIImage *PLIcon(PSSpecifier *specifier) {
 %hook PSViewController
 - (void)didMoveToParentViewController:(UIViewController *)parent {
 	%orig;
-	if (!parent) {
-		PLSidebarController *loader = (id)[self parentController];
-		if ([loader isKindOfClass:PLSidebarController.class]) [loader didClosePane:self];
-	}
+	PLSidebarController *loader = (id)[self parentController];
+	if (![loader isKindOfClass:PLSidebarController.class]) return;
+	if (parent) [loader didAttachPane:self];
+	else [loader didClosePane:self];
 }
 %end
 

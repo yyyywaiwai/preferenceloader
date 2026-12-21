@@ -40,7 +40,7 @@ additional_fields: dict = {
 control = Control(
     name="PreferenceLoader",
     id="preferenceloader",
-    version="2.4.0~ios27.2",
+    version="2.4.0~ios27.3",
     author="Dustin Howett, Dhinak G, yyyywaiwai",
     description="Load tweak preferences in Settings, including the iOS 27 sidebar.",
     depends=["mobilesubstrate", "firmware (>= 15.0)"],
