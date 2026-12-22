@@ -1,6 +1,6 @@
 Package: preferenceloader
 Name: PreferenceLoader
-Version: 2.4.0~ios27.3
+Version: 2.4.0~ios27.4
 Architecture: iphoneos-arm64
 Description: Load tweak preferences in Settings, including the iOS 27 sidebar.
 Maintainer: yyyywaiwai

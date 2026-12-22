@@ -53,6 +53,7 @@ static void PLAddDisclosure(UIButton *button) {
 	NSCollectionLayoutBoundarySupplementaryItem *_footer;
 	__weak UICollectionViewCompositionalLayout *_footerLayout;
 	NSIndexPath *_nativeSelection;
+	BOOL _restoreBottom;
 	UIStackView *_rows;
 }
 - (instancetype)initWithSidebar:(UICollectionView *)sidebar;
@@ -142,11 +143,13 @@ static void PLAddDisclosure(UIButton *button) {
 		}
 	}
 	[footer addSubview:_rows];
+	// The bottom search bar intercepts taps 40 pt above the safe area.
+	CGFloat bottom = grouped && !_owner.navigationController.toolbarHidden ? 50 : 10;
 	[NSLayoutConstraint activateConstraints:@[
 		[_rows.topAnchor constraintEqualToAnchor:footer.topAnchor constant:grouped ? 15 : 0],
 		[_rows.leadingAnchor constraintEqualToAnchor:footer.leadingAnchor constant:16],
 		[_rows.trailingAnchor constraintEqualToAnchor:footer.trailingAnchor constant:-16],
-		[_rows.bottomAnchor constraintEqualToAnchor:footer.bottomAnchor constant:-10]
+		[_rows.bottomAnchor constraintEqualToAnchor:footer.bottomAnchor constant:-bottom]
 	]];
 }
 
@@ -183,6 +186,8 @@ static void PLAddDisclosure(UIButton *button) {
 	while (page.parentViewController && page.parentViewController != navigation) page = page.parentViewController;
 	NSUInteger index = page ? [stack indexOfObjectIdenticalTo:page] : NSNotFound;
 	_pane = controller;
+	_restoreBottom = !expanded && !navigation.toolbarHidden &&
+	    CGRectGetMaxY(_sidebar.bounds) >= _sidebar.contentSize.height + _sidebar.adjustedContentInset.bottom - 1;
 	if (expanded) {
 		NSIndexPath *selection = _sidebar.indexPathsForSelectedItems.firstObject;
 		if (selection) {
@@ -220,6 +225,10 @@ static void PLAddDisclosure(UIButton *button) {
 - (void)didClosePane:(PSViewController *)pane {
 	if (pane && pane != _pane) return;
 	_pane = nil;
+	// Hiding the toolbar while the pane is open clamps the list's scroll position.
+	if (pane && _restoreBottom)
+		[_sidebar scrollRectToVisible:CGRectMake(0, _sidebar.contentSize.height - 1, 1, 1) animated:NO];
+	_restoreBottom = NO;
 	for (UIButton *row in _rows.arrangedSubviews) row.selected = NO;
 	if (pane && _nativeSelection && !_sidebar.indexPathsForSelectedItems.count &&
 	    _nativeSelection.section < _sidebar.numberOfSections &&
