@@ -22,6 +22,23 @@ after installing or changing tweaks. Entries are read from
 `/var/jb/Library/PreferenceLoader/Preferences`; no per-tweak registration
 or separate Tweaks menu is needed.
 
+## Releases
+
+Update the version in `control` and `luzconf.py`, add matching sections to
+`CHANGELOG.md` and `CHANGELOG.ja.md`, then commit and push. Git tags cannot
+contain `~`, so use `_` in its place **only in the tag**:
+
+```sh
+tag=$(awk '/^Version: / { gsub(/~/, "_", $2); print "v" $2; exit }' control)
+git tag "$tag"
+git push origin "refs/tags/$tag"
+```
+
+For example, `v2.4.0_ios27.4` publishes `2.4.0~ios27.4`. CI uploads the
+rootless package and SHA-256 checksum to GitHub Releases. [yyyywaiwai Repo](https://repo.yyyywaiwai.com/)
+imports it on the next scheduled sync, or immediately when the
+`JBREPO_DISPATCH_TOKEN` repository secret is configured.
+
 ## Verification
 
 Tested in two-column and compact (390 × 844 pt) layouts on a vphone iPad
